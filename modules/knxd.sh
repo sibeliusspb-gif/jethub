@@ -94,6 +94,12 @@ knxd_valid_port() {
     (( 10#$value >= 1 && 10#$value <= 65535 ))
 }
 
+knxd_valid_interface() {
+    local value="$1"
+
+    [[ -z "$value" || "$value" =~ ^[A-Za-z0-9_.-]{1,15}$ ]]
+}
+
 knxd_valid_gateway() {
     local value="$1"
 
@@ -228,8 +234,17 @@ knxd_configure_routing() {
         warn "Некорректный порт."
     done
 
-    knxd_ask_value "Сетевой интерфейс (пусто — автоматически)" "$default_interface"
-    KNXD_INTERFACE="$REPLY"
+    while true; do
+        knxd_ask_value "Сетевой интерфейс (пусто — автоматически)" "$default_interface"
+
+        if knxd_valid_interface "$REPLY"; then
+            KNXD_INTERFACE="$REPLY"
+            break
+        fi
+
+        warn "Некорректное имя интерфейса. Допустимо до 15 символов: A-Z, a-z, 0-9, _, - и точка."
+    done
+
     KNXD_CONFIGURED=1
 }
 
@@ -367,7 +382,11 @@ CONFIG
         echo "[systemd]"
     } > "$temp_file"
 
-    chmod 0640 "$temp_file"
+    if ! chmod 0640 "$temp_file"; then
+        rm -f "$temp_file"
+        error "Не удалось установить права 0640 для файла конфигурации."
+        return 1
+    fi
 
     # Validate generated configuration without starting the KNX driver.
     if ! command -v knxd >/dev/null 2>&1; then
@@ -402,11 +421,16 @@ CONFIG
     info "Проверка конфигурации KNXD пройдена."
 
     if [[ -e "$KNXD_CONFIG_FILE" ]]; then
-        cp -a "$KNXD_CONFIG_FILE" "${KNXD_CONFIG_FILE}.bak" || {
+        local backup_file
+        backup_file="${KNXD_CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S).$$"
+
+        if ! cp -a "$KNXD_CONFIG_FILE" "$backup_file"; then
             rm -f "$temp_file"
             error "Не удалось создать резервную копию."
             return 1
-        }
+        fi
+
+        info "Резервная копия: $backup_file"
     fi
 
     mv -f "$temp_file" "$KNXD_CONFIG_FILE" || {
@@ -421,6 +445,7 @@ CONFIG
 
 knxd_apply_config() {
     local validation_file backup_file env_file restore_file
+    local env_file_existed=0
 
     if [[ ! -f "$KNXD_CONFIG_FILE" ]]; then
         error "Файл конфигурации не найден: $KNXD_CONFIG_FILE"
@@ -476,13 +501,20 @@ knxd_apply_config() {
         return 0
     fi
 
-    backup_file="${KNXD_ENV_FILE}.backup.$(date +%Y%m%d-%H%M%S).$$"
-    if ! cp -a "$KNXD_ENV_FILE" "$backup_file"; then
-        error "Не удалось сохранить резервную копию $KNXD_ENV_FILE."
-        pause_menu
-        return 1
+    if [[ -e "$KNXD_ENV_FILE" ]]; then
+        env_file_existed=1
+        backup_file="${KNXD_ENV_FILE}.backup.$(date +%Y%m%d-%H%M%S).$$"
+
+        if ! cp -a "$KNXD_ENV_FILE" "$backup_file"; then
+            error "Не удалось сохранить резервную копию $KNXD_ENV_FILE."
+            pause_menu
+            return 1
+        fi
+
+        info "Резервная копия: $backup_file"
+    else
+        info "Исходный файл $KNXD_ENV_FILE отсутствует."
     fi
-    info "Резервная копия: $backup_file"
 
     env_file="$(mktemp "${KNXD_ENV_FILE}.XXXXXX")" || {
         error "Не удалось создать временный файл настроек."
@@ -522,33 +554,52 @@ knxd_apply_config() {
     fi
 
     error "Новая конфигурация не прошла проверку после перезапуска."
-    warn "Восстанавливаем предыдущий $KNXD_ENV_FILE."
+    warn "Восстанавливаем исходное состояние $KNXD_ENV_FILE."
 
-    restore_file="$(mktemp "${KNXD_ENV_FILE}.restore.XXXXXX")" || {
-        error "Не удалось создать временный файл восстановления."
-        error "Резервная копия: $backup_file"
-        pause_menu
-        return 1
-    }
+    if (( env_file_existed )); then
+        restore_file="$(mktemp "${KNXD_ENV_FILE}.restore.XXXXXX")" || {
+            error "Не удалось создать временный файл восстановления."
+            error "Резервная копия: $backup_file"
+            pause_menu
+            return 1
+        }
 
-    if cp -a "$backup_file" "$restore_file" \
-        && mv -f "$restore_file" "$KNXD_ENV_FILE"; then
+        if ! cp -a "$backup_file" "$restore_file" \
+            || ! mv -f "$restore_file" "$KNXD_ENV_FILE"; then
+            rm -f "$restore_file"
+            error "Не удалось восстановить резервную копию!"
+            error "Резервная копия находится здесь: $backup_file"
+            pause_menu
+            return 1
+        fi
 
+        warn "Исходный файл настроек восстановлен."
+    else
+        if ! rm -f "$KNXD_ENV_FILE"; then
+            error "Не удалось удалить созданный файл $KNXD_ENV_FILE."
+            pause_menu
+            return 1
+        fi
+
+        info "Созданный файл настроек удалён."
+    fi
+
+    if (( env_file_existed )); then
         systemctl reset-failed knxd.service >/dev/null 2>&1 || true
 
         if systemctl restart knxd.service \
             && systemctl is-active --quiet knxd.service \
             && systemctl is-active --quiet knxd.socket \
             && systemctl is-active --quiet knxd-net.socket; then
-            warn "Предыдущая конфигурация восстановлена, KNXD запущен."
+            warn "Исходные настройки восстановлены, KNXD успешно запущен."
         else
-            error "Конфигурация восстановлена, но KNXD не запустился."
+            error "Настройки восстановлены, но KNXD не запустился."
             error "Проверь: journalctl -u knxd -n 80 --no-pager"
         fi
     else
-        rm -f "$restore_file"
-        error "Не удалось восстановить резервную копию!"
-        error "Резервная копия находится здесь: $backup_file"
+        systemctl reset-failed knxd.service >/dev/null 2>&1 || true
+        warn "Исходный файл настроек отсутствовал. Созданный файл удалён."
+        warn "KNXD оставлен без повторного запуска."
     fi
 
     pause_menu
