@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 KNXD_PROFILE=""
+KNXD_CONFIGURED=0
 KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/docker/knxd/knxd.ini}"
 
 KNXD_EIB_ADDR="1.1.250"
@@ -181,6 +182,7 @@ knxd_configure_ncn5121() {
     warn "Выбирай только на плате с установленным KNX-трансивером."
 
     knxd_configure_common
+    KNXD_CONFIGURED=1
 }
 
 knxd_configure_routing() {
@@ -222,6 +224,7 @@ knxd_configure_routing() {
 
     knxd_ask_value "Сетевой интерфейс (пусто — автоматически)" "$default_interface"
     KNXD_INTERFACE="$REPLY"
+    KNXD_CONFIGURED=1
 }
 
 knxd_configure_tunneling() {
@@ -253,6 +256,8 @@ knxd_configure_tunneling() {
 
         warn "Некорректный порт."
     done
+
+    KNXD_CONFIGURED=1
 }
 
 # --------------------------------------------------
@@ -376,7 +381,9 @@ CONFIG
     info "Работающая служба KNXD не изменялась."
 }
 
-knxd_create_profile() {
+knxd_configure_selected_profile() {
+    KNXD_CONFIGURED=0
+
     case "$KNXD_PROFILE" in
         ncn5121)
             knxd_configure_ncn5121
@@ -394,11 +401,23 @@ knxd_create_profile() {
     esac
 
     knxd_show_profile
+    info "Параметры профиля сохранены в текущем сеансе."
+    pause_menu
+}
+
+knxd_create_profile() {
+    if [[ "$KNXD_CONFIGURED" != "1" ]]; then
+        warn "Сначала выбери профиль и настрой его параметры."
+        pause_menu
+        return 1
+    fi
+
+    knxd_show_profile
 
     if confirm_action "Создать конфигурацию KNXD?"; then
         knxd_generate_config
     else
-        info "Создание конфигурации отменено."
+        info "Создание конфигурации отменено. Параметры сохранены."
     fi
 
     pause_menu
@@ -438,21 +457,25 @@ MENU
         case "$choice" in
             1)
                 KNXD_PROFILE="ncn5121"
-                knxd_create_profile
+                knxd_configure_selected_profile
                 ;;
             2)
                 KNXD_PROFILE="routing"
-                knxd_create_profile
+                knxd_configure_selected_profile
                 ;;
             3)
                 KNXD_PROFILE="tunneling"
-                knxd_create_profile
+                knxd_configure_selected_profile
                 ;;
             4)
                 knxd_create_profile
                 ;;
             5)
-                knxd_show_profile
+                if [[ "$KNXD_CONFIGURED" == "1" ]]; then
+                    knxd_show_profile
+                else
+                    warn "Параметры профиля ещё не настроены."
+                fi
                 pause_menu
                 ;;
             0)
