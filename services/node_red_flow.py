@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -63,7 +64,7 @@ def main():
             "id": broker_id,
             "type": "mqtt-broker",
             "name": "JetHub MQTT",
-            "broker": "host.docker.internal",
+            "broker": os.environ.get("NODE_RED_MQTT_HOST", "host.docker.internal"),
             "port": "1883",
             "clientid": "",
             "autoConnect": True,
