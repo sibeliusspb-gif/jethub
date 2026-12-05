@@ -8,6 +8,7 @@ source "$SCRIPT_DIR/modules/common.sh"
 source "$SCRIPT_DIR/modules/detect.sh"
 source "$SCRIPT_DIR/modules/onewire.sh"
 source "$SCRIPT_DIR/modules/node_red.sh"
+source "$SCRIPT_DIR/modules/knxd.sh"
 
 handle_error() {
     local exit_code=$?
@@ -71,8 +72,7 @@ main() {
                 node_red_menu
                 ;;
             5)
-                info "Модуль KNXD пока не реализован."
-                pause_menu
+                knxd_menu
                 ;;
             6)
                 show_hardware_info
