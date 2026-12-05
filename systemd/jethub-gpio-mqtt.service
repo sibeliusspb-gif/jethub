@@ -1,0 +1,23 @@
+[Unit]
+Description=JetHome GPIO to MQTT Bridge
+After=network-online.target mosquitto.service
+Wants=network-online.target
+Requires=mosquitto.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/root/projects/jethub-setup
+ExecStart=/usr/bin/python3 /root/projects/jethub-setup/services/gpio_mqtt.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
