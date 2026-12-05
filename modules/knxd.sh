@@ -606,6 +606,87 @@ knxd_apply_config() {
     return 1
 }
 
+knxd_install_package() {
+    local installed=0
+    local reinstall=0
+    local unit
+
+    if ! command -v apt-get >/dev/null 2>&1; then
+        error "Не найдена команда apt-get."
+        pause_menu
+        return 1
+    fi
+
+    if dpkg-query -W -f='${db:Status-Abbrev}' knxd 2>/dev/null \
+        | grep -q '^ii'; then
+        installed=1
+    fi
+
+    echo
+    echo "========== УСТАНОВКА KNXD =========="
+
+    if (( installed )); then
+        info "Пакет KNXD уже установлен."
+        if ! confirm_action "Переустановить пакет KNXD?"; then
+            info "Переустановка отменена."
+            pause_menu
+            return 0
+        fi
+        reinstall=1
+    else
+        info "Пакет KNXD не установлен."
+        if ! confirm_action "Установить пакет KNXD?"; then
+            info "Установка отменена."
+            pause_menu
+            return 0
+        fi
+    fi
+
+    if (( reinstall )); then
+        if ! apt-get install --reinstall -y knxd; then
+            error "Не удалось переустановить KNXD."
+            pause_menu
+            return 1
+        fi
+    else
+        if ! apt-get install -y knxd; then
+            error "Не удалось установить KNXD."
+            pause_menu
+            return 1
+        fi
+    fi
+
+    if ! dpkg-query -W -f='${db:Status-Abbrev}' knxd 2>/dev/null \
+        | grep -q '^ii'; then
+        error "Пакет KNXD не зарегистрирован как установленный."
+        pause_menu
+        return 1
+    fi
+
+    if ! command -v knxd >/dev/null 2>&1; then
+        error "Пакет установлен, но исполняемый файл knxd не найден."
+        pause_menu
+        return 1
+    fi
+
+    for unit in knxd.service knxd.socket knxd-net.socket; do
+        if ! systemctl cat "$unit" >/dev/null 2>&1; then
+            error "Не найден systemd-юнит: $unit"
+            pause_menu
+            return 1
+        fi
+    done
+
+    systemctl daemon-reload
+
+    info "Пакет KNXD установлен."
+    info "Бинарник: $(command -v knxd)"
+    info "Systemd-юниты найдены."
+    info "Конфигурация не изменялась. Для настройки выбери профиль."
+
+    pause_menu
+}
+
 knxd_configure_selected_profile() {
     KNXD_CONFIGURED=0
 
@@ -672,6 +753,7 @@ knxd_menu() {
 
   4. Создать конфигурацию выбранного профиля
   5. Применить конфигурацию KNXD
+  6. Установить / переустановить KNXD
 
   0. Назад
 
@@ -697,6 +779,9 @@ MENU
                 ;;
             5)
                 knxd_apply_config || true
+                ;;
+            6)
+                knxd_install_package || true
                 ;;
             0)
                 return 0
