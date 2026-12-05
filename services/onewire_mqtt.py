@@ -12,6 +12,7 @@ import paho.mqtt.client as mqtt
 
 # Configuration
 W1_PATH = Path("/sys/bus/w1/devices")
+ONEWIRE_CONFIG = Path("/etc/jethub-setup/onewire.json")
 MQTT_CONFIG = Path("/etc/jethub-setup/mqtt.json")
 
 MQTT_HOST = "127.0.0.1"
@@ -49,6 +50,62 @@ def stop_service(signum, frame):
 def load_mqtt_config():
     with MQTT_CONFIG.open() as f:
         return json.load(f)
+
+
+def load_onewire_config():
+    defaults = {
+        "poll_interval": 5,
+        "temperature_delta": 0.1,
+        "heartbeat_interval": 60,
+        "sensor_timeout": 30,
+    }
+
+    if not ONEWIRE_CONFIG.exists():
+        log.warning(
+            "Config %s not found, using defaults",
+            ONEWIRE_CONFIG,
+        )
+        return defaults
+
+    try:
+        with ONEWIRE_CONFIG.open() as f:
+            config = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"Cannot load 1-Wire config: {exc}"
+        ) from exc
+
+    if not isinstance(config, dict):
+        raise ValueError("1-Wire config must be a JSON object")
+
+    settings = {**defaults, **config}
+
+    limits = {
+        "poll_interval": (1, 3600),
+        "temperature_delta": (0.001, 10),
+        "heartbeat_interval": (10, 86400),
+        "sensor_timeout": (5, 3600),
+    }
+
+    for name, (minimum, maximum) in limits.items():
+        value = settings[name]
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not minimum <= value <= maximum
+        ):
+            raise ValueError(
+                f"Invalid {name}: {value}. "
+                f"Allowed range: {minimum}..{maximum}"
+            )
+
+    if settings["sensor_timeout"] < settings["poll_interval"]:
+        raise ValueError(
+            "sensor_timeout must be >= poll_interval"
+        )
+
+    return settings
 
 
 def read_temperature(sensor_id):
@@ -212,6 +269,21 @@ def process_sensors(client):
 
 
 def main():
+
+    global POLL_INTERVAL
+    global TEMPERATURE_DELTA
+    global HEARTBEAT_INTERVAL
+    global SENSOR_TIMEOUT
+
+    settings = load_onewire_config()
+
+    POLL_INTERVAL = settings["poll_interval"]
+    TEMPERATURE_DELTA = settings["temperature_delta"]
+    HEARTBEAT_INTERVAL = settings["heartbeat_interval"]
+    SENSOR_TIMEOUT = settings["sensor_timeout"]
+
+    log.info("1-Wire settings: %s", settings)
+
     config = load_mqtt_config()
 
     client = mqtt.Client(

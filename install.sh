@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 source "$SCRIPT_DIR/modules/common.sh"
 source "$SCRIPT_DIR/modules/detect.sh"
+source "$SCRIPT_DIR/modules/onewire.sh"
 
 handle_error() {
     local exit_code=$?
@@ -35,6 +36,7 @@ show_menu() {
   5. Настройка KNXD
   6. Информация об оборудовании
   7. Диагностика системы
+  8. Управление 1-Wire (DS18B20)
 
   0. Выход
 
@@ -80,6 +82,9 @@ main() {
                 info "Модуль диагностики пока не реализован."
                 show_hardware_info
                 pause_menu
+                ;;
+            8)
+                onewire_menu
                 ;;
             0)
                 info "Завершение работы."
