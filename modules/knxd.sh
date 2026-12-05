@@ -420,7 +420,7 @@ CONFIG
 }
 
 knxd_apply_config() {
-    local validation_file backup_file env_file
+    local validation_file backup_file env_file restore_file
 
     if [[ ! -f "$KNXD_CONFIG_FILE" ]]; then
         error "Файл конфигурации не найден: $KNXD_CONFIG_FILE"
@@ -524,7 +524,16 @@ knxd_apply_config() {
     error "Новая конфигурация не прошла проверку после перезапуска."
     warn "Восстанавливаем предыдущий $KNXD_ENV_FILE."
 
-    if cp -a "$backup_file" "$KNXD_ENV_FILE"; then
+    restore_file="$(mktemp "${KNXD_ENV_FILE}.restore.XXXXXX")" || {
+        error "Не удалось создать временный файл восстановления."
+        error "Резервная копия: $backup_file"
+        pause_menu
+        return 1
+    }
+
+    if cp -a "$backup_file" "$restore_file" \
+        && mv -f "$restore_file" "$KNXD_ENV_FILE"; then
+
         systemctl reset-failed knxd.service >/dev/null 2>&1 || true
 
         if systemctl restart knxd.service \
@@ -537,6 +546,7 @@ knxd_apply_config() {
             error "Проверь: journalctl -u knxd -n 80 --no-pager"
         fi
     else
+        rm -f "$restore_file"
         error "Не удалось восстановить резервную копию!"
         error "Резервная копия находится здесь: $backup_file"
     fi
