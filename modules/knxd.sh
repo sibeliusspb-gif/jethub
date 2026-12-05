@@ -2,7 +2,7 @@
 
 KNXD_PROFILE=""
 KNXD_CONFIGURED=0
-KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/docker/knxd/knxd.ini}"
+KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/etc/knxd.ini}"
 KNXD_ENV_FILE="${KNXD_ENV_FILE:-/etc/knxd.conf}"
 
 KNXD_EIB_ADDR="1.1.250"
@@ -682,7 +682,7 @@ knxd_install_package() {
     info "Пакет KNXD установлен."
     info "Бинарник: $(command -v knxd)"
     info "Systemd-юниты найдены."
-    info "Конфигурация не изменялась. Для настройки выбери профиль."
+    info "Используется пакетная конфигурация KNXD. Для перехода на профиль выбери настройку."
 
     pause_menu
 }
