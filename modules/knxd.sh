@@ -296,7 +296,7 @@ knxd_show_profile() {
 }
 
 knxd_generate_config() {
-    local config_dir temp_file
+    local config_dir temp_file validation_file
 
     config_dir="$(dirname "$KNXD_CONFIG_FILE")"
 
@@ -362,6 +362,38 @@ CONFIG
     } > "$temp_file"
 
     chmod 0640 "$temp_file"
+
+    # Validate generated configuration without starting the KNX driver.
+    if ! command -v knxd >/dev/null 2>&1; then
+        rm -f "$temp_file"
+        error "KNXD не установлен. Проверка конфигурации невозможна."
+        return 1
+    fi
+
+    validation_file="$(mktemp "${KNXD_CONFIG_FILE}.validate.XXXXXX")" || {
+        rm -f "$temp_file"
+        error "Не удалось создать временный файл проверки."
+        return 1
+    }
+
+    if ! sed \
+        -e '/^\[main\]/a stop-after-setup = true' \
+        -e '/^\[B\.knx\]/a ignore = true' \
+        -e "s|^path = /tmp/eib$|path = ${validation_file}.sock|" \
+        "$temp_file" > "$validation_file"; then
+        rm -f "$temp_file" "$validation_file"
+        error "Не удалось подготовить файл проверки."
+        return 1
+    fi
+
+    if ! knxd "$validation_file"; then
+        rm -f "$temp_file" "$validation_file" "${validation_file}.sock"
+        error "Проверка KNXD не пройдена. Исходная конфигурация не изменена."
+        return 1
+    fi
+
+    rm -f "$validation_file" "${validation_file}.sock"
+    info "Проверка конфигурации KNXD пройдена."
 
     if [[ -e "$KNXD_CONFIG_FILE" ]]; then
         cp -a "$KNXD_CONFIG_FILE" "${KNXD_CONFIG_FILE}.bak" || {
