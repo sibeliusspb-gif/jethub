@@ -3,6 +3,7 @@
 KNXD_PROFILE=""
 KNXD_CONFIGURED=0
 KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/docker/knxd/knxd.ini}"
+KNXD_ENV_FILE="${KNXD_ENV_FILE:-/etc/knxd.conf}"
 
 KNXD_EIB_ADDR="1.1.250"
 KNXD_CLIENT_ADDRS="1.1.240:10"
@@ -413,6 +414,132 @@ CONFIG
     info "Работающая служба KNXD не изменялась."
 }
 
+knxd_apply_config() {
+    local validation_file backup_file env_file
+
+    if [[ ! -f "$KNXD_CONFIG_FILE" ]]; then
+        error "Файл конфигурации не найден: $KNXD_CONFIG_FILE"
+        pause_menu
+        return 1
+    fi
+
+    if ! command -v knxd >/dev/null 2>&1; then
+        error "KNXD не установлен. Проверка невозможна."
+        pause_menu
+        return 1
+    fi
+
+    validation_file="$(mktemp "${KNXD_CONFIG_FILE}.apply-check.XXXXXX")" || {
+        error "Не удалось создать временный файл проверки."
+        pause_menu
+        return 1
+    }
+
+    if ! sed \
+        -e '/^\[main\]/a stop-after-setup = true' \
+        -e '/^\[B\.knx\]/a ignore = true' \
+        -e "s|^path = /tmp/eib$|path = ${validation_file}.sock|" \
+        "$KNXD_CONFIG_FILE" > "$validation_file"; then
+        rm -f "$validation_file" "${validation_file}.sock"
+        error "Не удалось подготовить файл проверки."
+        pause_menu
+        return 1
+    fi
+
+    if ! knxd "$validation_file"; then
+        rm -f "$validation_file" "${validation_file}.sock"
+        error "Проверка конфигурации не пройдена. Работающая служба не изменена."
+        pause_menu
+        return 1
+    fi
+
+    rm -f "$validation_file" "${validation_file}.sock"
+    info "Проверка конфигурации пройдена."
+
+    echo
+    echo "Будет выполнено:"
+    echo "  - резервное копирование $KNXD_ENV_FILE"
+    echo "  - переключение KNXD на $KNXD_CONFIG_FILE"
+    echo "  - перезапуск knxd.service"
+    echo "  - проверка службы и systemd-сокетов"
+    echo
+    warn "Перезапуск KNXD временно прервёт KNX-соединения."
+
+    if ! confirm_action "Применить конфигурацию и перезапустить KNXD?"; then
+        info "Применение отменено. Работающая служба не изменена."
+        pause_menu
+        return 0
+    fi
+
+    backup_file="${KNXD_ENV_FILE}.backup.$(date +%Y%m%d-%H%M%S).$$"
+    if ! cp -a "$KNXD_ENV_FILE" "$backup_file"; then
+        error "Не удалось сохранить резервную копию $KNXD_ENV_FILE."
+        pause_menu
+        return 1
+    fi
+    info "Резервная копия: $backup_file"
+
+    env_file="$(mktemp "${KNXD_ENV_FILE}.XXXXXX")" || {
+        error "Не удалось создать временный файл настроек."
+        pause_menu
+        return 1
+    }
+
+    if ! printf 'KNXD_OPTS="%s"\n' "$KNXD_CONFIG_FILE" > "$env_file"; then
+        rm -f "$env_file"
+        error "Не удалось записать настройки KNXD."
+        pause_menu
+        return 1
+    fi
+
+    if ! chmod 0644 "$env_file"; then
+        rm -f "$env_file"
+        error "Не удалось установить права на временный файл настроек."
+        pause_menu
+        return 1
+    fi
+
+    if ! mv -f "$env_file" "$KNXD_ENV_FILE"; then
+        rm -f "$env_file"
+        error "Не удалось установить новые настройки."
+        pause_menu
+        return 1
+    fi
+
+    if systemctl restart knxd.service \
+        && systemctl is-active --quiet knxd.service \
+        && systemctl is-active --quiet knxd.socket \
+        && systemctl is-active --quiet knxd-net.socket; then
+        info "KNXD успешно запущен с новой конфигурацией."
+        info "Служба и оба systemd-сокета активны."
+        pause_menu
+        return 0
+    fi
+
+    error "Новая конфигурация не прошла проверку после перезапуска."
+    warn "Восстанавливаем предыдущий $KNXD_ENV_FILE."
+
+    if cp -a "$backup_file" "$KNXD_ENV_FILE"; then
+        systemctl reset-failed knxd.service >/dev/null 2>&1 || true
+
+        if systemctl restart knxd.service \
+            && systemctl is-active --quiet knxd.service \
+            && systemctl is-active --quiet knxd.socket \
+            && systemctl is-active --quiet knxd-net.socket; then
+            warn "Предыдущая конфигурация восстановлена, KNXD запущен."
+        else
+            error "Конфигурация восстановлена, но KNXD не запустился."
+            error "Проверь: journalctl -u knxd -n 80 --no-pager"
+        fi
+    else
+        error "Не удалось восстановить резервную копию!"
+        error "Резервная копия находится здесь: $backup_file"
+    fi
+
+    pause_menu
+    return 1
+}
+
 knxd_configure_selected_profile() {
     KNXD_CONFIGURED=0
 
@@ -478,7 +605,7 @@ knxd_menu() {
   3. KNXnet/IP Tunneling
 
   4. Создать конфигурацию выбранного профиля
-  5. Показать параметры выбранного профиля
+  5. Применить конфигурацию KNXD
 
   0. Назад
 
@@ -503,12 +630,7 @@ MENU
                 knxd_create_profile
                 ;;
             5)
-                if [[ "$KNXD_CONFIGURED" == "1" ]]; then
-                    knxd_show_profile
-                else
-                    warn "Параметры профиля ещё не настроены."
-                fi
-                pause_menu
+                knxd_apply_config || true
                 ;;
             0)
                 return 0
