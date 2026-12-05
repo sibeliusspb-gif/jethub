@@ -19,6 +19,59 @@ KNXD_GATEWAY=""
 KNXD_GATEWAY_PORT="3671"
 
 # --------------------------------------------------
+# Systemd
+# --------------------------------------------------
+
+knxd_configure_network_order() {
+    local dropin_dir="${KNXD_SYSTEMD_DROPIN_DIR:-/etc/systemd/system/knxd.service.d}"
+    local dropin_file="$dropin_dir/network.conf"
+    local temp_file
+
+    if ! systemctl cat NetworkManager-wait-online.service >/dev/null 2>&1; then
+        error "Не найден NetworkManager-wait-online.service."
+        return 1
+    fi
+
+    if [[ -f "$dropin_file" ]]; then
+        if grep -Fxq '[Unit]' "$dropin_file" \
+            && grep -Fxq 'Wants=NetworkManager-wait-online.service' "$dropin_file" \
+            && grep -Fxq 'After=NetworkManager-wait-online.service' "$dropin_file"; then
+            info "Порядок запуска KNXD уже настроен."
+            return 0
+        fi
+
+        error "Файл $dropin_file уже существует и содержит другие настройки."
+        error "Автоматическая перезапись отменена."
+        return 1
+    fi
+
+    if ! mkdir -p "$dropin_dir"; then
+        error "Не удалось создать каталог $dropin_dir."
+        return 1
+    fi
+
+    temp_file="$(mktemp "$dropin_dir/.network.conf.XXXXXX")" || {
+        error "Не удалось создать временный файл systemd."
+        return 1
+    }
+
+    if ! printf '[Unit]\nWants=NetworkManager-wait-online.service\nAfter=NetworkManager-wait-online.service\n' > "$temp_file" \
+        || ! chmod 0644 "$temp_file" \
+        || ! mv -f "$temp_file" "$dropin_file"; then
+        rm -f "$temp_file"
+        error "Не удалось установить systemd drop-in."
+        return 1
+    fi
+
+    if ! systemctl daemon-reload; then
+        error "Не удалось перечитать конфигурацию systemd."
+        return 1
+    fi
+
+    info "Порядок запуска KNXD после готовности сети настроен."
+}
+
+# --------------------------------------------------
 # Validation
 # --------------------------------------------------
 
@@ -501,6 +554,12 @@ knxd_apply_config() {
         return 0
     fi
 
+    if ! knxd_configure_network_order; then
+        error "Не удалось настроить порядок запуска KNXD."
+        pause_menu
+        return 1
+    fi
+
     if [[ -e "$KNXD_ENV_FILE" ]]; then
         env_file_existed=1
         backup_file="${KNXD_ENV_FILE}.backup.$(date +%Y%m%d-%H%M%S).$$"
@@ -677,7 +736,10 @@ knxd_install_package() {
         fi
     done
 
-    systemctl daemon-reload
+    if ! knxd_configure_network_order; then
+        pause_menu
+        return 1
+    fi
 
     info "Пакет KNXD установлен."
     info "Бинарник: $(command -v knxd)"
