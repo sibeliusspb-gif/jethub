@@ -99,8 +99,13 @@ knxd_valid_gateway() {
 
     [[ -n "$value" ]] || return 1
     [[ "$value" != *[[:space:]]* ]] || return 1
-    [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ||
-       "$value" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]
+
+    if [[ "$value" =~ ^[0-9.]+$ ]]; then
+        knxd_valid_ipv4 "$value"
+        return $?
+    fi
+
+    [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]
 }
 
 # --------------------------------------------------
