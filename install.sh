@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/modules/common.sh"
 source "$SCRIPT_DIR/modules/detect.sh"
 source "$SCRIPT_DIR/modules/onewire.sh"
+source "$SCRIPT_DIR/modules/node_red.sh"
 
 handle_error() {
     local exit_code=$?
@@ -67,8 +68,7 @@ main() {
                 pause_menu
                 ;;
             4)
-                info "Модуль Node-RED пока не реализован."
-                pause_menu
+                node_red_menu
                 ;;
             5)
                 info "Модуль KNXD пока не реализован."
