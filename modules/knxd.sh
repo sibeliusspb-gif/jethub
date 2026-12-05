@@ -1,37 +1,412 @@
 #!/usr/bin/env bash
 
 KNXD_PROFILE=""
+KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/docker/knxd/knxd.ini}"
+
+KNXD_EIB_ADDR="1.1.250"
+KNXD_CLIENT_ADDRS="1.1.240:10"
+
+KNXD_DEVICE="/dev/ttyAML2"
+KNXD_BAUDRATE="19200"
+
+KNXD_MULTICAST="224.0.23.12"
+KNXD_PORT="3671"
+KNXD_INTERFACE=""
+
+KNXD_GATEWAY=""
+KNXD_GATEWAY_PORT="3671"
+
+# --------------------------------------------------
+# Validation
+# --------------------------------------------------
+
+knxd_valid_eib_addr() {
+    local value="$1"
+    local area line device
+
+    [[ "$value" =~ ^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{1,3})$ ]] || return 1
+
+    area=$((10#${BASH_REMATCH[1]}))
+    line=$((10#${BASH_REMATCH[2]}))
+    device=$((10#${BASH_REMATCH[3]}))
+
+    (( area <= 15 && line <= 15 && device <= 255 ))
+}
+
+knxd_valid_client_addrs() {
+    local value="$1"
+    local address count
+    local area line device start end
+    local own_area own_line own_device own_addr
+
+    [[ "$value" =~ ^([0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}):([0-9]{1,3})$ ]] || return 1
+
+    address="${BASH_REMATCH[1]}"
+    count="${BASH_REMATCH[2]}"
+
+    knxd_valid_eib_addr "$address" || return 1
+    knxd_valid_eib_addr "$KNXD_EIB_ADDR" || return 1
+
+    (( 10#$count >= 1 && 10#$count <= 255 )) || return 1
+
+    IFS='.' read -r area line device <<< "$address"
+    IFS='.' read -r own_area own_line own_device <<< "$KNXD_EIB_ADDR"
+
+    start=$((10#$area * 4096 + 10#$line * 256 + 10#$device))
+    end=$((start + 10#$count - 1))
+    own_addr=$((10#$own_area * 4096 + 10#$own_line * 256 + 10#$own_device))
+
+    (( end <= 65535 )) || return 1
+    (( 10#$device + 10#$count - 1 <= 255 )) || return 1
+    (( own_addr < start || own_addr > end ))
+}
+
+knxd_valid_ipv4() {
+    local value="$1"
+    local a b c d
+
+    [[ "$value" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+
+    a=$((10#${BASH_REMATCH[1]}))
+    b=$((10#${BASH_REMATCH[2]}))
+    c=$((10#${BASH_REMATCH[3]}))
+    d=$((10#${BASH_REMATCH[4]}))
+
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 ))
+}
+
+knxd_valid_multicast() {
+    local value="$1"
+    local first
+
+    knxd_valid_ipv4 "$value" || return 1
+
+    first="${value%%.*}"
+    (( 10#$first >= 224 && 10#$first <= 239 ))
+}
+
+knxd_valid_port() {
+    local value="$1"
+
+    [[ "$value" =~ ^[0-9]{1,5}$ ]] || return 1
+    (( 10#$value >= 1 && 10#$value <= 65535 ))
+}
+
+knxd_valid_gateway() {
+    local value="$1"
+
+    [[ -n "$value" ]] || return 1
+    [[ "$value" != *[[:space:]]* ]] || return 1
+    [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ||
+       "$value" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]
+}
+
+# --------------------------------------------------
+# Input helpers
+# --------------------------------------------------
+
+knxd_ask_value() {
+    local prompt="$1"
+    local default="$2"
+
+    read -r -p "$prompt [$default]: " REPLY
+    REPLY="${REPLY:-$default}"
+}
+
+knxd_ask_eib_addr() {
+    local value
+
+    while true; do
+        knxd_ask_value "Физический адрес KNXD" "$KNXD_EIB_ADDR"
+        value="$REPLY"
+
+        if knxd_valid_eib_addr "$value"; then
+            KNXD_EIB_ADDR="$value"
+            return 0
+        fi
+
+        warn "Некорректный KNX-адрес. Формат: 1.1.250"
+    done
+}
+
+knxd_ask_client_addrs() {
+    local value
+
+    while true; do
+        knxd_ask_value "Диапазон адресов клиентов" "$KNXD_CLIENT_ADDRS"
+        value="$REPLY"
+
+        if knxd_valid_client_addrs "$value"; then
+            KNXD_CLIENT_ADDRS="$value"
+            return 0
+        fi
+
+        warn "Некорректный диапазон. Пример: 1.1.240:10"
+    done
+}
+
+knxd_ask_port() {
+    local prompt="$1"
+    local default="$2"
+
+    while true; do
+        knxd_ask_value "$prompt" "$default"
+
+        if knxd_valid_port "$REPLY"; then
+            KNXD_PORT="$REPLY"
+            return 0
+        fi
+
+        warn "Порт должен быть от 1 до 65535."
+    done
+}
+
+# --------------------------------------------------
+# Profile configuration
+# --------------------------------------------------
+
+knxd_configure_common() {
+    echo
+    echo "========== АДРЕСА KNX =========="
+
+    knxd_ask_eib_addr
+    knxd_ask_client_addrs
+}
+
+knxd_configure_ncn5121() {
+    KNXD_PROFILE="ncn5121"
+
+    echo
+    echo "Профиль: встроенный KNX NCN5121"
+    warn "Выбирай только на плате с установленным KNX-трансивером."
+
+    knxd_configure_common
+}
+
+knxd_configure_routing() {
+    local default_interface=""
+
+    KNXD_PROFILE="routing"
+
+    echo
+    echo "Профиль: KNXnet/IP Routing"
+
+    if command -v ip >/dev/null 2>&1; then
+        default_interface="$(ip -o route show default 2>/dev/null |
+            awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
+    fi
+
+    knxd_configure_common
+
+    while true; do
+        knxd_ask_value "Multicast-адрес" "$KNXD_MULTICAST"
+
+        if knxd_valid_multicast "$REPLY"; then
+            KNXD_MULTICAST="$REPLY"
+            break
+        fi
+
+        warn "Нужен multicast IPv4-адрес из диапазона 224.0.0.0–239.255.255.255."
+    done
+
+    while true; do
+        knxd_ask_value "UDP-порт" "$KNXD_PORT"
+
+        if knxd_valid_port "$REPLY"; then
+            KNXD_PORT="$REPLY"
+            break
+        fi
+
+        warn "Некорректный порт."
+    done
+
+    knxd_ask_value "Сетевой интерфейс (пусто — автоматически)" "$default_interface"
+    KNXD_INTERFACE="$REPLY"
+}
+
+knxd_configure_tunneling() {
+    KNXD_PROFILE="tunneling"
+
+    echo
+    echo "Профиль: KNXnet/IP Tunneling"
+
+    knxd_configure_common
+
+    while true; do
+        knxd_ask_value "IP-адрес или имя KNX IP-шлюза" "$KNXD_GATEWAY"
+
+        if knxd_valid_gateway "$REPLY"; then
+            KNXD_GATEWAY="$REPLY"
+            break
+        fi
+
+        warn "Укажи корректный IP-адрес или имя узла."
+    done
+
+    while true; do
+        knxd_ask_value "Порт KNX IP-шлюза" "$KNXD_GATEWAY_PORT"
+
+        if knxd_valid_port "$REPLY"; then
+            KNXD_GATEWAY_PORT="$REPLY"
+            break
+        fi
+
+        warn "Некорректный порт."
+    done
+}
+
+# --------------------------------------------------
+# Display and generation
+# --------------------------------------------------
 
 knxd_show_profile() {
     echo
     echo "========== ПРОФИЛЬ KNX =========="
+    echo "Профиль:              $KNXD_PROFILE"
+    echo "Адрес KNXD:           $KNXD_EIB_ADDR"
+    echo "Адреса клиентов:      $KNXD_CLIENT_ADDRS"
 
     case "$KNXD_PROFILE" in
         ncn5121)
-            echo "Режим:       Встроенный KNX NCN5121"
-            echo "Интерфейс:   /dev/ttyAML2"
-            echo "Драйвер:     ncn5120"
-            echo "Скорость:    19200 бод"
-            warn "Выбирай только при наличии KNX-трансивера на плате."
+            echo "Драйвер:              ncn5120"
+            echo "Устройство:           $KNXD_DEVICE"
+            echo "Скорость:             $KNXD_BAUDRATE"
             ;;
         routing)
-            echo "Режим:       KNXnet/IP Routing"
-            echo "Драйвер:     ip"
-            echo "Подключение: Multicast"
+            echo "Драйвер:              ip"
+            echo "Multicast:            $KNXD_MULTICAST"
+            echo "UDP-порт:             $KNXD_PORT"
+            echo "Интерфейс:            ${KNXD_INTERFACE:-автоматически}"
             ;;
         tunneling)
-            echo "Режим:       KNXnet/IP Tunneling"
-            echo "Драйвер:     ipt"
-            echo "Подключение: Удалённый IP-шлюз"
-            ;;
-        *)
-            echo "Профиль не выбран."
+            echo "Драйвер:              ipt"
+            echo "Шлюз:                 $KNXD_GATEWAY"
+            echo "Порт:                 $KNXD_GATEWAY_PORT"
             ;;
     esac
 
+    echo "Файл конфигурации:    $KNXD_CONFIG_FILE"
     echo "================================="
     echo
 }
+
+knxd_generate_config() {
+    local config_dir temp_file
+
+    config_dir="$(dirname "$KNXD_CONFIG_FILE")"
+
+    mkdir -p "$config_dir" || {
+        error "Не удалось создать каталог $config_dir"
+        return 1
+    }
+
+    temp_file="$(mktemp "${KNXD_CONFIG_FILE}.XXXXXX")" || return 1
+
+    {
+        cat <<CONFIG
+[main]
+addr = $KNXD_EIB_ADDR
+client-addrs = $KNXD_CLIENT_ADDRS
+connections = A.unix,B.knx
+systemd = systemd
+
+[A.unix]
+path = /tmp/eib
+server = knxd_unix
+systemd-ignore = false
+
+CONFIG
+
+        case "$KNXD_PROFILE" in
+            ncn5121)
+                cat <<CONFIG
+[B.knx]
+driver = ncn5120
+device = $KNXD_DEVICE
+baudrate = $KNXD_BAUDRATE
+CONFIG
+                ;;
+            routing)
+                cat <<CONFIG
+[B.knx]
+driver = ip
+multicast-address = $KNXD_MULTICAST
+port = $KNXD_PORT
+CONFIG
+                if [[ -n "$KNXD_INTERFACE" ]]; then
+                    printf 'interface = %s\n' "$KNXD_INTERFACE"
+                fi
+                ;;
+            tunneling)
+                cat <<CONFIG
+[B.knx]
+driver = ipt
+ip-address = $KNXD_GATEWAY
+dest-port = $KNXD_GATEWAY_PORT
+CONFIG
+                ;;
+            *)
+                rm -f "$temp_file"
+                error "Неизвестный профиль KNXD."
+                return 1
+                ;;
+        esac
+
+        echo
+        echo "[systemd]"
+    } > "$temp_file"
+
+    chmod 0640 "$temp_file"
+
+    if [[ -e "$KNXD_CONFIG_FILE" ]]; then
+        cp -a "$KNXD_CONFIG_FILE" "${KNXD_CONFIG_FILE}.bak" || {
+            rm -f "$temp_file"
+            error "Не удалось создать резервную копию."
+            return 1
+        }
+    fi
+
+    mv -f "$temp_file" "$KNXD_CONFIG_FILE" || {
+        rm -f "$temp_file"
+        error "Не удалось сохранить конфигурацию."
+        return 1
+    }
+
+    info "Конфигурация создана: $KNXD_CONFIG_FILE"
+    info "Работающая служба KNXD не изменялась."
+}
+
+knxd_create_profile() {
+    case "$KNXD_PROFILE" in
+        ncn5121)
+            knxd_configure_ncn5121
+            ;;
+        routing)
+            knxd_configure_routing
+            ;;
+        tunneling)
+            knxd_configure_tunneling
+            ;;
+        *)
+            warn "Сначала выбери профиль."
+            return 1
+            ;;
+    esac
+
+    knxd_show_profile
+
+    if confirm_action "Создать конфигурацию KNXD?"; then
+        knxd_generate_config
+    else
+        info "Создание конфигурации отменено."
+    fi
+
+    pause_menu
+}
+
+# --------------------------------------------------
+# Main menu
+# --------------------------------------------------
 
 knxd_menu() {
     local choice
@@ -43,6 +418,7 @@ knxd_menu() {
         echo "             KNXD MANAGEMENT"
         echo "=========================================="
         echo "Выбранный профиль: ${KNXD_PROFILE:-не выбран}"
+        echo "Файл: $KNXD_CONFIG_FILE"
         echo
 
         cat <<'MENU'
@@ -50,7 +426,8 @@ knxd_menu() {
   2. KNXnet/IP Routing
   3. KNXnet/IP Tunneling
 
-  4. Показать параметры выбранного профиля
+  4. Создать конфигурацию выбранного профиля
+  5. Показать параметры выбранного профиля
 
   0. Назад
 
@@ -61,20 +438,20 @@ MENU
         case "$choice" in
             1)
                 KNXD_PROFILE="ncn5121"
-                knxd_show_profile
-                pause_menu
+                knxd_create_profile
                 ;;
             2)
                 KNXD_PROFILE="routing"
-                knxd_show_profile
-                pause_menu
+                knxd_create_profile
                 ;;
             3)
                 KNXD_PROFILE="tunneling"
-                knxd_show_profile
-                pause_menu
+                knxd_create_profile
                 ;;
             4)
+                knxd_create_profile
+                ;;
+            5)
                 knxd_show_profile
                 pause_menu
                 ;;
