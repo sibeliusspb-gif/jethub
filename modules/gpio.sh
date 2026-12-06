@@ -212,7 +212,7 @@ gpio_menu() {
 
         case "$choice" in
             1) gpio_status ;;
-            2) gpio_check_config ;;
+            2) gpio_check_config || true ;;
             3) gpio_install ;;
             4) gpio_start ;;
             5) gpio_stop ;;
