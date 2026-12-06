@@ -11,6 +11,7 @@ source "$SCRIPT_DIR/modules/node_red.sh"
 source "$SCRIPT_DIR/modules/knxd.sh"
 source "$SCRIPT_DIR/modules/mosquitto.sh"
 source "$SCRIPT_DIR/modules/gpio.sh"
+source "$SCRIPT_DIR/modules/system_update.sh"
 
 handle_error() {
     local exit_code=$?
@@ -58,9 +59,7 @@ main() {
 
         case "$choice" in
             1)
-                info "Модуль обновления системы пока не реализован."
-                warn "Никаких изменений в системе не выполнено."
-                pause_menu
+                system_update_menu
                 ;;
             2)
                 mosquitto_menu
