@@ -9,6 +9,8 @@ source "$SCRIPT_DIR/modules/detect.sh"
 source "$SCRIPT_DIR/modules/onewire.sh"
 source "$SCRIPT_DIR/modules/node_red.sh"
 source "$SCRIPT_DIR/modules/knxd.sh"
+source "$SCRIPT_DIR/modules/mosquitto.sh"
+source "$SCRIPT_DIR/modules/gpio.sh"
 
 handle_error() {
     local exit_code=$?
@@ -61,12 +63,10 @@ main() {
                 pause_menu
                 ;;
             2)
-                info "Модуль Mosquitto пока не реализован."
-                pause_menu
+                mosquitto_menu
                 ;;
             3)
-                info "Модуль GPIO → MQTT пока не реализован."
-                pause_menu
+                gpio_menu
                 ;;
             4)
                 node_red_menu
