@@ -153,6 +153,11 @@ gpio_install() {
 }
 
 gpio_start() {
+    if [[ ! -f "$GPIO_UNIT_TARGET" ]]; then
+        warn "Служба GPIO MQTT не установлена. Сначала используй пункт 3."
+        return 0
+    fi
+
     if systemctl is-active --quiet "$GPIO_SERVICE"; then
         info "GPIO MQTT уже работает."
         return 0
@@ -177,7 +182,7 @@ gpio_stop() {
 gpio_restart() {
     if ! systemctl is-active --quiet "$GPIO_SERVICE"; then
         warn "Служба не запущена. Используй пункт запуска."
-        return 1
+        return 0
     fi
 
     if confirm_action "Перезапустить GPIO MQTT?"; then
