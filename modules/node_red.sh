@@ -167,6 +167,13 @@ port = sys.argv[2]
 secret = secrets.token_hex(32)
 
 files = {
+    "package.json": """{
+  "name": "node-red-project",
+  "version": "0.0.1",
+  "private": true,
+  "dependencies": {}
+}
+""",
     ".env": f"""TZ=Europe/Moscow
 NODE_RED_PORT={port}
 NODE_RED_CREDENTIAL_SECRET={secret}
@@ -487,6 +494,22 @@ node_red_install() {
             rm -rf -- "$NODE_RED_DIR"
         fi
         error "Не удалось запустить Node-RED."
+        return 1
+    fi
+
+    info "Установка последних версий Modbus и KNX Ultimate..."
+
+    if ! docker exec --user 1000:1000 node-red \
+        npm install --prefix /data --save-exact \
+        node-red-contrib-modbus@latest \
+        node-red-contrib-knx-ultimate@latest; then
+        error "Не удалось установить Node-RED пакеты."
+        warn "Контейнер и данные оставлены для диагностики."
+        return 1
+    fi
+
+    if ! docker compose -f "$NODE_RED_COMPOSE" restart; then
+        error "Не удалось перезапустить Node-RED после установки пакетов."
         return 1
     fi
 
