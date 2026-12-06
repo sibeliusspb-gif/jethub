@@ -4,6 +4,8 @@ KNXD_PROFILE=""
 KNXD_CONFIGURED=0
 KNXD_CONFIG_FILE="${KNXD_CONFIG_FILE:-/etc/knxd.ini}"
 KNXD_ENV_FILE="${KNXD_ENV_FILE:-/etc/knxd.conf}"
+KNXD_CONFIG_BACKUP="${KNXD_CONFIG_FILE}.pre-apply"
+KNXD_CONFIG_ABSENT_MARKER="${KNXD_CONFIG_FILE}.pre-apply.absent"
 
 KNXD_EIB_ADDR="1.1.250"
 KNXD_CLIENT_ADDRS="1.1.240:10"
@@ -435,9 +437,15 @@ CONFIG
         echo "[systemd]"
     } > "$temp_file"
 
-    if ! chmod 0640 "$temp_file"; then
+    if ! chmod 0640 "$temp_file" || ! chown root:knxd "$temp_file"; then
         rm -f "$temp_file"
-        error "Не удалось установить права 0640 для файла конфигурации."
+        error "Не удалось установить владельца root:knxd и права 0640."
+        return 1
+    fi
+
+    if ! runuser -u knxd -- test -r "$temp_file"; then
+        rm -f "$temp_file"
+        error "Пользователь knxd не может прочитать конфигурацию."
         return 1
     fi
 
@@ -473,17 +481,31 @@ CONFIG
     rm -f "$validation_file" "${validation_file}.sock"
     info "Проверка конфигурации KNXD пройдена."
 
-    if [[ -e "$KNXD_CONFIG_FILE" ]]; then
-        local backup_file
-        backup_file="${KNXD_CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S).$$"
+    if [[ -e "$KNXD_CONFIG_BACKUP" && -e "$KNXD_CONFIG_ABSENT_MARKER" ]]; then
+        rm -f "$temp_file"
+        error "Обнаружено противоречивое состояние резервной копии KNXD."
+        error "Проверь файлы $KNXD_CONFIG_BACKUP и $KNXD_CONFIG_ABSENT_MARKER."
+        return 1
+    fi
 
-        if ! cp -a "$KNXD_CONFIG_FILE" "$backup_file"; then
-            rm -f "$temp_file"
-            error "Не удалось создать резервную копию."
-            return 1
+    if [[ ! -e "$KNXD_CONFIG_BACKUP" && ! -e "$KNXD_CONFIG_ABSENT_MARKER" ]]; then
+        if [[ -e "$KNXD_CONFIG_FILE" || -L "$KNXD_CONFIG_FILE" ]]; then
+            if ! cp -a "$KNXD_CONFIG_FILE" "$KNXD_CONFIG_BACKUP"; then
+                rm -f "$temp_file"
+                error "Не удалось сохранить исходную конфигурацию KNXD."
+                return 1
+            fi
+            info "Исходная конфигурация сохранена: $KNXD_CONFIG_BACKUP"
+        else
+            if ! install -m 0600 /dev/null "$KNXD_CONFIG_ABSENT_MARKER"; then
+                rm -f "$temp_file"
+                error "Не удалось создать маркер отсутствовавшей конфигурации."
+                return 1
+            fi
+            info "Зафиксировано отсутствие исходной конфигурации."
         fi
-
-        info "Резервная копия: $backup_file"
+    else
+        info "Исходная резервная копия уже существует и будет сохранена."
     fi
 
     mv -f "$temp_file" "$KNXD_CONFIG_FILE" || {
@@ -498,10 +520,19 @@ CONFIG
 
 knxd_apply_config() {
     local validation_file backup_file env_file restore_file
+    local config_restore_file
     local env_file_existed=0
+    local config_restore_failed=0
 
     if [[ ! -f "$KNXD_CONFIG_FILE" ]]; then
         error "Файл конфигурации не найден: $KNXD_CONFIG_FILE"
+        pause_menu
+        return 1
+    fi
+
+    if ! runuser -u knxd -- test -r "$KNXD_CONFIG_FILE"; then
+        error "Пользователь knxd не может прочитать $KNXD_CONFIG_FILE."
+        error "Ожидаемый владелец: root:knxd, права: 0640."
         pause_menu
         return 1
     fi
@@ -608,12 +639,61 @@ knxd_apply_config() {
         && systemctl is-active --quiet knxd-net.socket; then
         info "KNXD успешно запущен с новой конфигурацией."
         info "Служба и оба systemd-сокета активны."
+
+        if rm -f "$KNXD_CONFIG_BACKUP" "$KNXD_CONFIG_ABSENT_MARKER"; then
+            info "Резервная копия исходной конфигурации удалена."
+        else
+            warn "KNXD запущен, но не удалось удалить резервную копию."
+            warn "Проверь: $KNXD_CONFIG_BACKUP и $KNXD_CONFIG_ABSENT_MARKER"
+        fi
+
         pause_menu
         return 0
     fi
 
     error "Новая конфигурация не прошла проверку после перезапуска."
-    warn "Восстанавливаем исходное состояние $KNXD_ENV_FILE."
+    warn "Восстанавливаем исходные файлы KNXD."
+
+    if [[ -e "$KNXD_CONFIG_BACKUP" ]]; then
+        config_restore_file="$(mktemp "${KNXD_CONFIG_FILE}.restore.XXXXXX")" || {
+            error "Не удалось создать временный файл восстановления конфигурации."
+            error "Резервная копия: $KNXD_CONFIG_BACKUP"
+            config_restore_failed=1
+            config_restore_file=""
+        }
+
+        if [[ -n "$config_restore_file" ]]; then
+            if cp -a "$KNXD_CONFIG_BACKUP" "$config_restore_file" \
+                && mv -f "$config_restore_file" "$KNXD_CONFIG_FILE"; then
+                if rm -f "$KNXD_CONFIG_BACKUP" "$KNXD_CONFIG_ABSENT_MARKER"; then
+                    warn "Исходная конфигурация KNXD восстановлена."
+                else
+                    warn "Конфигурация восстановлена, но резервные файлы не удалось удалить."
+                fi
+            else
+                rm -f "$config_restore_file"
+                error "Не удалось восстановить исходную конфигурацию KNXD."
+                error "Резервная копия сохранена: $KNXD_CONFIG_BACKUP"
+                config_restore_failed=1
+            fi
+        fi
+    elif [[ -e "$KNXD_CONFIG_ABSENT_MARKER" ]]; then
+        if rm -f "$KNXD_CONFIG_FILE"; then
+            if rm -f "$KNXD_CONFIG_ABSENT_MARKER"; then
+                warn "Созданная конфигурация удалена: исходного файла не было."
+            else
+                error "Конфигурация удалена, но не удалось удалить маркер."
+                config_restore_failed=1
+            fi
+        else
+            error "Не удалось удалить созданную конфигурацию KNXD."
+            config_restore_failed=1
+        fi
+    else
+        warn "Резервная копия исходной конфигурации не найдена."
+        warn "Невозможно гарантировать восстановление исходной конфигурации."
+        config_restore_failed=1
+    fi
 
     if (( env_file_existed )); then
         restore_file="$(mktemp "${KNXD_ENV_FILE}.restore.XXXXXX")" || {
@@ -641,6 +721,13 @@ knxd_apply_config() {
         fi
 
         info "Созданный файл настроек удалён."
+    fi
+
+    if (( config_restore_failed )); then
+        error "Файл настроек запуска восстановлен, но конфигурация KNXD — нет."
+        error "Автоматический запуск KNXD отменён во избежание запуска с повреждённой конфигурацией."
+        pause_menu
+        return 1
     fi
 
     if (( env_file_existed )); then
