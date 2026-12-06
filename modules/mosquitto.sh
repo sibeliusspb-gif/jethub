@@ -441,7 +441,7 @@ MENU
             1) mosquitto_status; pause_menu ;;
             2) mosquitto_check_config || true; pause_menu ;;
             3) mosquitto_install_packages; pause_menu ;;
-            4) mosquitto_apply_config; pause_menu ;;
+            4) mosquitto_apply_config || true; pause_menu ;;
             0) return 0 ;;
             *) warn "Неизвестный пункт меню."; pause_menu ;;
         esac
