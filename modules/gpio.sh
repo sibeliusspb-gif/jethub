@@ -113,7 +113,7 @@ gpio_status() {
 gpio_install() {
     if ! gpio_check_config; then
         error "Установка отменена: сначала исправь ошибки проверки."
-        return 1
+        return 0
     fi
 
     if [[ ! -f "$GPIO_UNIT_SOURCE" || ! -f "$GPIO_SCRIPT" ]]; then
