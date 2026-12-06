@@ -36,12 +36,14 @@ show_menu() {
     cat <<'MENU'
   1. Обновление системы
   2. Установка и настройка Mosquitto
-  3. Установка службы GPIO → MQTT
+  3. Настройка MQTT-учётных данных
   4. Установка Node-RED (Docker)
-  5. Настройка KNXD
-  6. Информация об оборудовании
-  7. Диагностика системы
+  5. Установка службы GPIO → MQTT
+  6. Настройка KNXD
+  7. Управление Node-RED
   8. Управление 1-Wire (DS18B20)
+  9. Информация об оборудовании
+ 10. Диагностика системы
 
   0. Выход
 
@@ -65,25 +67,33 @@ main() {
                 mosquitto_menu
                 ;;
             3)
-                gpio_menu
+                mosquitto_setup_credentials || true
+                pause_menu
                 ;;
             4)
-                node_red_menu
+                node_red_install || true
+                pause_menu
                 ;;
             5)
-                knxd_menu
+                gpio_menu
                 ;;
             6)
-                show_hardware_info
-                pause_menu
+                knxd_menu
                 ;;
             7)
-                info "Модуль диагностики пока не реализован."
-                show_hardware_info
-                pause_menu
+                node_red_menu
                 ;;
             8)
                 onewire_menu
+                ;;
+            9)
+                show_hardware_info
+                pause_menu
+                ;;
+            10)
+                info "Модуль диагностики пока не реализован."
+                show_hardware_info
+                pause_menu
                 ;;
             0)
                 info "Завершение работы."

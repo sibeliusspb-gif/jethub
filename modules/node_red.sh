@@ -19,6 +19,8 @@ node_red_create_admin_auth() {
     echo
     echo "========== НАСТРОЙКА АДМИНИСТРАТОРА NODE-RED =========="
 
+    unset NODE_RED_ADMIN_PASSWORD
+
     read -r -s -p "Пароль администратора (минимум 12 символов): " admin_password
     echo
     read -r -s -p "Повтори пароль: " admin_password_confirm
@@ -47,16 +49,18 @@ node_red_create_admin_auth() {
         return 1
     fi
 
-    unset admin_password admin_password_confirm
-
     password_hash="${password_hash#Password: }"
 
     if [[ ! "$password_hash" =~ ^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$ ]]; then
+        unset admin_password admin_password_confirm
         error "Получен некорректный bcrypt-хеш."
         return 1
     fi
 
     install -d -o 1000 -g 1000 -m 700 "$NODE_RED_DATA"
+
+    NODE_RED_ADMIN_PASSWORD="$admin_password"
+    unset admin_password admin_password_confirm
 
     if ! python3 - "$auth_file" "$password_hash" <<'PYAUTH'
 import json
@@ -95,6 +99,7 @@ except Exception:
     raise
 PYAUTH
     then
+        unset NODE_RED_ADMIN_PASSWORD
         error "Не удалось записать admin-auth.json."
         return 1
     fi
@@ -243,6 +248,141 @@ PYCONFIG
 
     info "Конфигурация Node-RED создана."
     info "Порт: $node_red_port"
+    return 0
+}
+
+docker_install() {
+    echo
+    echo "========== ПРОВЕРКА DOCKER =========="
+
+    . /etc/os-release
+
+    if [[ "${VERSION_CODENAME:-}" != "trixie" ]]; then
+        error "Поддерживается Debian Trixie. Обнаружено: ${VERSION_CODENAME:-unknown}"
+        return 1
+    fi
+
+    if command -v docker >/dev/null 2>&1; then
+        if ! docker compose version >/dev/null 2>&1; then
+            error "Docker установлен, но Docker Compose недоступен."
+            warn "Автоматическая замена существующей установки запрещена."
+            return 1
+        fi
+
+        info "Docker и Docker Compose уже установлены."
+
+        if ! systemctl enable --now docker; then
+            error "Не удалось включить или запустить службу Docker."
+            return 1
+        fi
+
+        if ! docker info >/dev/null 2>&1; then
+            error "Docker Engine не отвечает."
+            return 1
+        fi
+
+        return 0
+    fi
+
+    local package
+    local conflicts=0
+
+    for package in \
+        docker.io docker-doc docker-compose podman-docker \
+        containerd runc docker-ce docker-ce-cli \
+        docker-buildx-plugin docker-compose-plugin; do
+
+        if dpkg-query -W -f='${db:Status-Abbrev}' "$package" 2>/dev/null |
+            grep -q '^ii'; then
+            error "Обнаружен конфликтующий пакет: $package"
+            conflicts=1
+        fi
+    done
+
+    if (( conflicts != 0 )); then
+        error "Автоматическая установка Docker остановлена."
+        warn "Конфликтующие пакеты автоматически удаляться не будут."
+        return 1
+    fi
+
+    info "Установка Docker Engine из официального репозитория..."
+
+    if ! apt-get update; then
+        error "Не удалось обновить список пакетов."
+        return 1
+    fi
+
+    if ! apt-get install -y ca-certificates curl; then
+        error "Не удалось установить зависимости Docker."
+        return 1
+    fi
+
+    if ! install -m 0755 -d /etc/apt/keyrings; then
+        error "Не удалось создать каталог /etc/apt/keyrings."
+        return 1
+    fi
+
+    if ! curl -fsSL https://download.docker.com/linux/debian/gpg \
+        -o /etc/apt/keyrings/docker.asc; then
+        error "Не удалось загрузить ключ репозитория Docker."
+        return 1
+    fi
+
+    if ! chmod a+r /etc/apt/keyrings/docker.asc; then
+        error "Не удалось установить права на ключ Docker."
+        return 1
+    fi
+
+    local architecture
+    if ! architecture=$(dpkg --print-architecture); then
+        error "Не удалось определить архитектуру системы."
+        return 1
+    fi
+
+    if ! cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: ${VERSION_CODENAME}
+Components: stable
+Architectures: ${architecture}
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+    then
+        error "Не удалось создать файл репозитория Docker."
+        return 1
+    fi
+
+    if ! apt-get update; then
+        error "Не удалось обновить список пакетов Docker."
+        return 1
+    fi
+
+    if ! apt-get install -y \
+        docker-ce \
+        docker-ce-cli \
+        containerd.io \
+        docker-buildx-plugin \
+        docker-compose-plugin; then
+        error "Не удалось установить Docker Engine."
+        return 1
+    fi
+
+    if ! systemctl enable --now docker; then
+        error "Не удалось включить или запустить службу Docker."
+        return 1
+    fi
+
+    if ! docker info >/dev/null 2>&1; then
+        error "Docker Engine не отвечает."
+        return 1
+    fi
+
+    if ! docker compose version; then
+        error "Docker Compose после установки недоступен."
+        return 1
+    fi
+
+    info "Docker Engine и Docker Compose успешно установлены."
     return 0
 }
 
@@ -395,7 +535,7 @@ node_red_status() {
 node_red_backup() {
     if [[ ! -d "$NODE_RED_DIR" ]]; then
         warn "Каталог Node-RED отсутствует. Резервная копия не создана."
-        return 1
+        return 0
     fi
 
     mkdir -p "$NODE_RED_BACKUP"
@@ -416,8 +556,8 @@ node_red_backup() {
 
 node_red_start() {
     if [[ ! -f "$NODE_RED_COMPOSE" ]]; then
-        error "Compose-файл не найден."
-        return 1
+        warn "Compose-файл не найден. Node-RED ещё не установлен."
+        return 0
     fi
 
     info "Запуск Node-RED..."
@@ -426,8 +566,8 @@ node_red_start() {
 
 node_red_stop() {
     if [[ ! -f "$NODE_RED_COMPOSE" ]]; then
-        error "Compose-файл не найден."
-        return 1
+        warn "Compose-файл не найден. Node-RED ещё не установлен."
+        return 0
     fi
 
     if ! confirm_action "Остановить Node-RED?"; then
@@ -439,8 +579,8 @@ node_red_stop() {
 
 node_red_restart() {
     if [[ ! -f "$NODE_RED_COMPOSE" ]]; then
-        error "Compose-файл не найден."
-        return 1
+        warn "Compose-файл не найден. Node-RED ещё не установлен."
+        return 0
     fi
 
     if ! confirm_action "Перезапустить Node-RED?"; then
@@ -453,7 +593,7 @@ node_red_restart() {
 node_red_logs() {
     if ! docker inspect node-red >/dev/null 2>&1; then
         warn "Контейнер Node-RED не найден."
-        return 1
+        return 0
     fi
 
     docker logs --tail 80 node-red 2>&1
@@ -464,8 +604,14 @@ node_red_install() {
     echo
     echo "========== УСТАНОВКА NODE-RED =========="
 
-    if ! node_red_install_check; then
+    if ! docker_install; then
+        error "Подготовка Docker не выполнена. Установка Node-RED отменена."
         return 1
+    fi
+
+    if ! node_red_install_check; then
+        warn "Установка Node-RED отменена: исправь предварительные проверки."
+        return 0
     fi
 
     if ! confirm_action "Установить Node-RED?"; then
@@ -484,12 +630,14 @@ node_red_install() {
     fi
 
     if ! docker compose -f "$NODE_RED_COMPOSE" config -q; then
+        unset NODE_RED_ADMIN_PASSWORD
         rm -rf -- "$NODE_RED_DIR"
         error "Конфигурация Docker Compose некорректна. Каталог установки удалён."
         return 1
     fi
 
     if ! docker compose -f "$NODE_RED_COMPOSE" up -d; then
+        unset NODE_RED_ADMIN_PASSWORD
         if ! docker inspect node-red >/dev/null 2>&1; then
             rm -rf -- "$NODE_RED_DIR"
         fi
@@ -503,12 +651,14 @@ node_red_install() {
         npm install --prefix /data --save-exact \
         node-red-contrib-modbus@latest \
         node-red-contrib-knx-ultimate@latest; then
+        unset NODE_RED_ADMIN_PASSWORD
         error "Не удалось установить Node-RED пакеты."
         warn "Контейнер и данные оставлены для диагностики."
         return 1
     fi
 
     if ! docker compose -f "$NODE_RED_COMPOSE" restart; then
+        unset NODE_RED_ADMIN_PASSWORD
         error "Не удалось перезапустить Node-RED после установки пакетов."
         return 1
     fi
@@ -516,12 +666,16 @@ node_red_install() {
     local node_red_port
     node_red_port="$(sed -n 's/^NODE_RED_PORT=//p' "$NODE_RED_DIR/.env")"
 
-    if ! NODE_RED_PORT="$node_red_port" \
+    if ! printf '%s\n' "$NODE_RED_ADMIN_PASSWORD" |
+        NODE_RED_PORT="$node_red_port" \
         python3 "$NODE_RED_PROJECT_DIR/services/node_red_install.py"; then
+        unset NODE_RED_ADMIN_PASSWORD
         error "Первоначальная настройка Node-RED не завершена."
         warn "Контейнер и данные оставлены для диагностики."
         return 1
     fi
+
+    unset NODE_RED_ADMIN_PASSWORD
 
     info "Установка Node-RED завершена."
     node_red_status
@@ -547,8 +701,6 @@ node_red_menu() {
   5. Резервная копия
   6. Просмотр журнала
 
-  7. Установить Node-RED
-
   0. Назад
 
 MENU
@@ -562,7 +714,6 @@ MENU
             4) node_red_restart; pause_menu ;;
             5) node_red_backup; pause_menu ;;
             6) node_red_logs; pause_menu ;;
-            7) node_red_install; pause_menu ;;
             0) return 0 ;;
             *) warn "Неизвестный пункт меню."; pause_menu ;;
         esac

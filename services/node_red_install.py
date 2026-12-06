@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import getpass
 import json
 import os
 import socket
@@ -76,7 +75,12 @@ def get_token(password):
 def main():
     print("========== ПЕРВОНАЧАЛЬНАЯ НАСТРОЙКА NODE-RED ==========")
 
-    password = getpass.getpass("Пароль администратора Node-RED: ")
+    password_line = sys.stdin.readline()
+
+    if not password_line:
+        raise ValueError("Пароль администратора не передан установщиком")
+
+    password = password_line.removesuffix("\n")
 
     if not password:
         raise ValueError("Пароль не может быть пустым")
