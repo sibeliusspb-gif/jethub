@@ -12,6 +12,7 @@ source "$SCRIPT_DIR/modules/knxd.sh"
 source "$SCRIPT_DIR/modules/mosquitto.sh"
 source "$SCRIPT_DIR/modules/gpio.sh"
 source "$SCRIPT_DIR/modules/system_update.sh"
+source "$SCRIPT_DIR/modules/diagnostics.sh"
 
 handle_error() {
     local exit_code=$?
@@ -91,8 +92,7 @@ main() {
                 pause_menu
                 ;;
             10)
-                info "Модуль диагностики пока не реализован."
-                show_hardware_info
+                diagnostics_show
                 pause_menu
                 ;;
             0)
