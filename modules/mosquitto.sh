@@ -166,8 +166,9 @@ try:
     if not os.path.isfile(staged_passwd) or os.path.getsize(staged_passwd) == 0:
         raise RuntimeError("Файл паролей Mosquitto не создан")
 
-    os.chown(staged_passwd, 0, 0)
-    os.chmod(staged_passwd, 0o600)
+    mosquitto_gid = __import__("grp").getgrnam("mosquitto").gr_gid
+    os.chown(staged_passwd, 0, mosquitto_gid)
+    os.chmod(staged_passwd, 0o640)
 
     json_file = os.fdopen(json_fd, "w", encoding="utf-8")
     json_fd = -1
@@ -206,7 +207,7 @@ try:
     print("MQTT-учётные данные успешно созданы.")
     print("Файл конфигурации: " + config_path)
     print("Файл паролей Mosquitto: " + passwd_path)
-    print("Права доступа: каталог 700, файлы 600")
+    print("Права доступа: каталог MQTT 700, mqtt.json 600, passwd 640")
 
 except Exception as exc:
     if passwd_installed and os.path.exists(passwd_path):
@@ -282,7 +283,7 @@ config_path, passwd_path = sys.argv[1:3]
 config_dir = os.path.dirname(config_path)
 passwd_dir = os.path.dirname(passwd_path)
 
-def read_secure_file(path, description):
+def read_secure_file(path, description, expected_gid, expected_mode):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
 
@@ -292,8 +293,8 @@ def read_secure_file(path, description):
         if not stat.S_ISREG(info.st_mode):
             raise RuntimeError(description + ": не обычный файл")
 
-        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o600):
-            raise RuntimeError(description + ": требуются root:root и права 600")
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, expected_gid, expected_mode):
+            raise RuntimeError(description + ": неверные владелец, группа или права доступа")
 
         with os.fdopen(fd, "rb") as file:
             fd = -1
@@ -319,8 +320,9 @@ try:
     if (dir_info.st_uid, dir_info.st_gid, stat.S_IMODE(dir_info.st_mode)) != (0, 0, 0o700):
         raise RuntimeError("Для каталога MQTT требуются root:root и права 700")
 
-    config_data, _ = read_secure_file(config_path, "mqtt.json")
-    passwd_data, original_info = read_secure_file(passwd_path, "Mosquitto passwd")
+    mosquitto_gid = __import__("grp").getgrnam("mosquitto").gr_gid
+    config_data, _ = read_secure_file(config_path, "mqtt.json", 0, 0o600)
+    passwd_data, original_info = read_secure_file(passwd_path, "Mosquitto passwd", mosquitto_gid, 0o640)
 
     try:
         config = json.loads(config_data)
@@ -364,8 +366,9 @@ try:
         file.flush()
         os.fsync(file.fileno())
 
-    os.chown(staged_passwd, 0, 0)
-    os.chmod(staged_passwd, 0o600)
+    mosquitto_gid = __import__("grp").getgrnam("mosquitto").gr_gid
+    os.chown(staged_passwd, 0, mosquitto_gid)
+    os.chmod(staged_passwd, 0o640)
 
     pid, master_fd = pty.fork()
 
@@ -441,8 +444,9 @@ try:
     if len(updated_users) != len(users) + 1 or not all(user in updated_users for user in users):
         raise RuntimeError("Состав пользователей изменился неожиданным образом")
 
-    os.chown(staged_passwd, 0, 0)
-    os.chmod(staged_passwd, 0o600)
+    mosquitto_gid = __import__("grp").getgrnam("mosquitto").gr_gid
+    os.chown(staged_passwd, 0, mosquitto_gid)
+    os.chmod(staged_passwd, 0o640)
 
     backup_root = os.path.join(config_dir, "backup")
 
@@ -517,8 +521,8 @@ try:
             or current_info.st_ino != original_info.st_ino
             or current_info.st_size != original_info.st_size
             or current_info.st_mtime_ns != original_info.st_mtime_ns
-            or (current_info.st_uid, current_info.st_gid) != (0, 0)
-            or stat.S_IMODE(current_info.st_mode) != 0o600
+            or (current_info.st_uid, current_info.st_gid) != (0, __import__("grp").getgrnam("mosquitto").gr_gid)
+            or stat.S_IMODE(current_info.st_mode) != 0o640
         ):
             raise RuntimeError("Исходный passwd изменился во время операции")
 
@@ -617,7 +621,7 @@ mosquitto_status() {
     echo "========== СТАТУС MOSQUITTO =========="
 
     if command -v mosquitto >/dev/null 2>&1; then
-        info "Mosquitto: $(mosquitto -h 2>&1 | head -1)"
+        info "Mosquitto: $(mosquitto -h 2>&1 | head -1 || true)"
     else
         error "Mosquitto не установлен."
     fi
@@ -687,21 +691,13 @@ PY
     fi
 
     echo
-    echo "--- Docker network ---"
+    echo "--- Node-RED Docker ---"
     if command -v docker >/dev/null 2>&1; then
-        docker network inspect node-red_default \
-            --format 'Gateway: {{range .IPAM.Config}}{{.Gateway}}{{end}}' \
-            2>/dev/null || warn "Сеть node-red_default не найдена"
+        docker inspect node-red \
+            --format 'Running: {{.State.Running}}; NetworkMode: {{.HostConfig.NetworkMode}}' \
+            2>/dev/null || warn "Контейнер Node-RED не найден"
     else
         warn "Docker не установлен"
-    fi
-
-    echo
-    echo "--- Зависимость systemd ---"
-    if [[ -f /etc/systemd/system/mosquitto.service.d/node-red-compose.conf ]]; then
-        cat /etc/systemd/system/mosquitto.service.d/node-red-compose.conf
-    else
-        warn "Drop-in node-red-compose.conf отсутствует"
     fi
 }
 
@@ -742,7 +738,7 @@ if not stat.S_ISDIR(dir_stat.st_mode):
 if (dir_stat.st_uid, dir_stat.st_gid, stat.S_IMODE(dir_stat.st_mode)) != (0, 0, 0o700):
     raise SystemExit("Небезопасные права каталога MQTT-конфигурации")
 
-def read_secure_file(path, description):
+def read_secure_file(path, description, expected_gid, expected_mode):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
 
@@ -752,8 +748,8 @@ def read_secure_file(path, description):
         if not stat.S_ISREG(file_stat.st_mode):
             raise RuntimeError(description + ": не является обычным файлом")
 
-        if (file_stat.st_uid, file_stat.st_gid, stat.S_IMODE(file_stat.st_mode)) != (0, 0, 0o600):
-            raise RuntimeError(description + ": требуются владелец root:root и права 600")
+        if (file_stat.st_uid, file_stat.st_gid, stat.S_IMODE(file_stat.st_mode)) != (0, expected_gid, expected_mode):
+            raise RuntimeError(description + ": неверные владелец, группа или права доступа")
 
         with os.fdopen(fd, "r", encoding="utf-8") as file:
             fd = -1
@@ -763,8 +759,9 @@ def read_secure_file(path, description):
             os.close(fd)
 
 try:
-    config_data = read_secure_file(config_path, "mqtt.json")
-    passwd_data = read_secure_file(passwd_path, "Mosquitto passwd")
+    mosquitto_gid = __import__("grp").getgrnam("mosquitto").gr_gid
+    config_data = read_secure_file(config_path, "mqtt.json", 0, 0o600)
+    passwd_data = read_secure_file(passwd_path, "Mosquitto passwd", mosquitto_gid, 0o640)
 except (OSError, RuntimeError) as exc:
     raise SystemExit(str(exc))
 
@@ -795,7 +792,7 @@ if username not in users:
     raise SystemExit("Пользователь из mqtt.json отсутствует в Mosquitto passwd")
 
 print("MQTT JSON: корректен")
-print("MQTT JSON и passwd: обычные файлы, владелец root:root, права 600")
+print("mqtt.json: root:root, права 600; passwd: root:mosquitto, права 640")
 print("Каталог MQTT: обычный каталог, владелец root:root, права 700")
 print("MQTT username: присутствует в Mosquitto passwd")
 print("Совпадение паролей: отдельно не проверялось")
@@ -885,16 +882,14 @@ mosquitto_apply_config() {
     echo
     echo "========== НАСТРОЙКА MOSQUITTO ДЛЯ JETHUB =========="
 
-    local network_gateway
+    local node_red_info
     local backup_dir
     local work_dir
     local config_changed=0
     local had_jethub=0
     local had_dropin=0
 
-    local dropin_dir="/etc/systemd/system/mosquitto.service.d"
-    local dropin_file="$dropin_dir/node-red-compose.conf"
-    local compose_unit="/etc/systemd/system/node-red-compose.service"
+    local dropin_file="/etc/systemd/system/mosquitto.service.d/node-red-compose.conf"
 
     if [[ ! -f "$MOSQUITTO_CONFIG" ]] ||
        ! grep -Eq '^[[:space:]]*include_dir[[:space:]]+/etc/mosquitto/conf.d[[:space:]]*$' "$MOSQUITTO_CONFIG"; then
@@ -907,32 +902,17 @@ mosquitto_apply_config() {
         return 1
     fi
 
-    network_gateway="$(
-        docker network inspect node-red_default \
-            --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null
+    node_red_info="$(
+        docker inspect node-red \
+            --format '{{.State.Running}} {{.HostConfig.NetworkMode}}' 2>/dev/null
     )" || {
-        error "Docker-сеть node-red_default не найдена."
+        error "Контейнер Node-RED не найден."
         return 1
     }
 
-    if [[ "$network_gateway" != "172.18.0.1" ]]; then
-        error "Неожиданный gateway Docker-сети: $network_gateway"
-        warn "Ожидается 172.18.0.1. Конфигурация не изменена."
-        return 1
-    fi
-
-    if [[ ! -f "$compose_unit" ]]; then
-        error "Не найден $compose_unit"
-        return 1
-    fi
-
-    if ! systemctl is-enabled --quiet node-red-compose.service; then
-        error "node-red-compose.service не включён в автозагрузку."
-        return 1
-    fi
-
-    if ! systemctl is-active --quiet node-red-compose.service; then
-        error "node-red-compose.service не активен."
+    if [[ "$node_red_info" != "true host" ]]; then
+        error "Node-RED должен быть запущен с NetworkMode=host."
+        warn "Обнаружено: $node_red_info"
         return 1
     fi
 
@@ -946,14 +926,6 @@ listener 1883 127.0.0.1
 allow_anonymous false
 password_file /etc/mosquitto/passwd
 
-# Dedicated listener for Node-RED Docker network
-listener 1883 172.18.0.1
-EOF
-
-    cat > "$work_dir/node-red-compose.conf" <<'EOF'
-[Unit]
-Requires=node-red-compose.service
-After=node-red-compose.service
 EOF
 
     if [[ -f "$MOSQUITTO_JETHUB_CONFIG" ]] &&
@@ -963,17 +935,18 @@ EOF
         config_changed=1
         echo
         echo "--- Изменения jethub.conf ---"
-        diff -u "$MOSQUITTO_JETHUB_CONFIG" "$work_dir/jethub.conf" || true
+        if [[ -f "$MOSQUITTO_JETHUB_CONFIG" ]]; then
+            diff -u "$MOSQUITTO_JETHUB_CONFIG" "$work_dir/jethub.conf" || true
+        else
+            echo "Файл будет создан: $MOSQUITTO_JETHUB_CONFIG"
+        fi
     fi
 
-    if [[ -f "$dropin_file" ]] &&
-       cmp -s "$work_dir/node-red-compose.conf" "$dropin_file"; then
-        info "Systemd drop-in уже актуален."
-    else
+    if [[ -f "$dropin_file" ]]; then
         config_changed=1
         echo
-        echo "--- Изменения systemd drop-in ---"
-        diff -u "$dropin_file" "$work_dir/node-red-compose.conf" || true
+        echo "--- Будет удалён устаревший systemd drop-in ---"
+        cat "$dropin_file"
     fi
 
     if (( config_changed == 0 )); then
@@ -983,7 +956,9 @@ EOF
     fi
 
     echo
-    warn "Будут изменены настройки Mosquitto и его systemd-зависимость."
+    warn "Будет обновлена конфигурация Mosquitto."
+    [[ -f "$dropin_file" ]] &&
+        warn "Будет удалён устаревший systemd drop-in."
     warn "Служба Mosquitto будет перезапущена."
 
     if ! confirm_action "Применить показанные изменения?"; then
@@ -1009,16 +984,14 @@ EOF
         had_dropin=1
     fi
 
-    mkdir -p "$dropin_dir"
-
     if ! install -o root -g root -m 0644 \
-        "$work_dir/jethub.conf" "$MOSQUITTO_JETHUB_CONFIG" ||
-       ! install -o root -g root -m 0644 \
-        "$work_dir/node-red-compose.conf" "$dropin_file"; then
-        error "Не удалось записать конфигурацию."
+        "$work_dir/jethub.conf" "$MOSQUITTO_JETHUB_CONFIG"; then
+        error "Не удалось записать конфигурацию Mosquitto."
         rm -rf "$work_dir"
         return 1
     fi
+
+    rm -f "$dropin_file"
 
     systemctl daemon-reload
 
