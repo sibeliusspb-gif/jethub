@@ -373,6 +373,26 @@ knxd_show_profile() {
 
 knxd_generate_config() {
     local config_dir temp_file validation_file
+    local connections="A.unix,B.knx"
+
+    if ! dpkg-query -W -f='${db:Status-Abbrev}' knxd 2>/dev/null | grep -q '^ii'; then
+        error "KNXD не установлен. Сначала выбери пункт 1."
+        return 1
+    fi
+
+    if ! getent passwd knxd >/dev/null || ! getent group knxd >/dev/null; then
+        error "Не найдены системные пользователь или группа knxd."
+        return 1
+    fi
+
+    if ! command -v knxd >/dev/null 2>&1; then
+        error "Исполняемый файл knxd не найден."
+        return 1
+    fi
+
+    if [[ "$KNXD_PROFILE" == "ncn5121" ]]; then
+        connections="A.unix,server,B.knx"
+    fi
 
     config_dir="$(dirname "$KNXD_CONFIG_FILE")"
 
@@ -388,7 +408,7 @@ knxd_generate_config() {
 [main]
 addr = $KNXD_EIB_ADDR
 client-addrs = $KNXD_CLIENT_ADDRS
-connections = A.unix,B.knx
+connections = $connections
 systemd = systemd
 
 [A.unix]
@@ -401,6 +421,16 @@ CONFIG
         case "$KNXD_PROFILE" in
             ncn5121)
                 cat <<CONFIG
+[server]
+server = ets_router
+discover = true
+router = router
+tunnel = tunnel
+
+[router]
+
+[tunnel]
+
 [B.knx]
 driver = ncn5120
 device = $KNXD_DEVICE
@@ -465,6 +495,7 @@ CONFIG
     if ! sed \
         -e '/^\[main\]/a stop-after-setup = true' \
         -e '/^\[B\.knx\]/a ignore = true' \
+        -e 's/^connections = A.unix,server,B.knx$/connections = A.unix,B.knx/' \
         -e "s|^path = /tmp/eib$|path = ${validation_file}.sock|" \
         "$temp_file" > "$validation_file"; then
         rm -f "$temp_file" "$validation_file"
@@ -552,6 +583,7 @@ knxd_apply_config() {
     if ! sed \
         -e '/^\[main\]/a stop-after-setup = true' \
         -e '/^\[B\.knx\]/a ignore = true' \
+        -e 's/^connections = A.unix,server,B.knx$/connections = A.unix,B.knx/' \
         -e "s|^path = /tmp/eib$|path = ${validation_file}.sock|" \
         "$KNXD_CONFIG_FILE" > "$validation_file"; then
         rm -f "$validation_file" "${validation_file}.sock"
@@ -864,7 +896,7 @@ knxd_create_profile() {
     if [[ "$KNXD_CONFIGURED" != "1" ]]; then
         warn "Сначала выбери профиль и настрой его параметры."
         pause_menu
-        return 1
+        return 0
     fi
 
     knxd_show_profile
@@ -873,6 +905,49 @@ knxd_create_profile() {
         knxd_generate_config
     else
         info "Создание конфигурации отменено. Параметры сохранены."
+    fi
+
+    pause_menu
+}
+
+knxd_show_status() {
+    local unit load_state active_state sub_state enabled_state main_pid
+
+    echo
+    echo "========== СТАТУС KNXD =========="
+    printf '\n%-20s %-12s %-12s %-12s %s\n' \
+        "ЮНИТ" "СОСТОЯНИЕ" "ПОДСОСТОЯНИЕ" "АВТОЗАПУСК" "PID"
+    printf '%s\n' "----------------------------------------------------------------------------"
+
+    for unit in knxd.service knxd.socket knxd-net.socket; do
+        load_state="$(systemctl show "$unit" -p LoadState --value 2>/dev/null || true)"
+        active_state="$(systemctl show "$unit" -p ActiveState --value 2>/dev/null || true)"
+        sub_state="$(systemctl show "$unit" -p SubState --value 2>/dev/null || true)"
+        enabled_state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+        main_pid="$(systemctl show "$unit" -p MainPID --value 2>/dev/null || true)"
+
+        [[ -n "$load_state" ]] || load_state="unknown"
+        [[ -n "$active_state" ]] || active_state="unknown"
+        [[ -n "$sub_state" ]] || sub_state="-"
+        [[ -n "$enabled_state" ]] || enabled_state="unknown"
+        [[ "$main_pid" =~ ^[0-9]+$ ]] || main_pid="0"
+        (( main_pid > 0 )) || main_pid="—"
+
+        printf '%-20s %-12s %-12s %-12s %s\n' \
+            "$unit" "$active_state" "$sub_state" "$enabled_state" "$main_pid"
+
+        if [[ "$load_state" != "loaded" || "$active_state" != "active" ]]; then
+            warn "Юнит $unit: load=$load_state, active=$active_state."
+        fi
+    done
+
+    echo
+    if confirm_action "Показать подробный вывод systemctl status?"; then
+        for unit in knxd.service knxd.socket knxd-net.socket; do
+            echo
+            echo "----- $unit -----"
+            systemctl status --no-pager --full "$unit" || true
+        done
     fi
 
     pause_menu
@@ -896,13 +971,21 @@ knxd_menu() {
         echo
 
         cat <<'MENU'
-  1. Встроенный KNX (NCN5121)
-  2. KNXnet/IP Routing
-  3. KNXnet/IP Tunneling
+  1. Установить / переустановить KNXD
 
-  4. Создать конфигурацию выбранного профиля
-  5. Применить конфигурацию KNXD
-  6. Установить / переустановить KNXD
+  ──────────────────────────────────────────
+  НАСТРОЙКА ПРОФИЛЯ
+  ──────────────────────────────────────────
+
+  2. Встроенный KNX (NCN5121)
+  3. KNXnet/IP Routing
+  4. KNXnet/IP Tunneling
+
+  ──────────────────────────────────────────
+
+  5. Создать конфигурацию выбранного профиля
+  6. Применить конфигурацию KNXD
+  7. Статус службы KNXD
 
   0. Назад
 
@@ -912,25 +995,28 @@ MENU
 
         case "$choice" in
             1)
+                knxd_install_package || true
+                ;;
+            2)
                 KNXD_PROFILE="ncn5121"
                 knxd_configure_selected_profile
                 ;;
-            2)
+            3)
                 KNXD_PROFILE="routing"
                 knxd_configure_selected_profile
                 ;;
-            3)
+            4)
                 KNXD_PROFILE="tunneling"
                 knxd_configure_selected_profile
                 ;;
-            4)
+            5)
                 knxd_create_profile
                 ;;
-            5)
+            6)
                 knxd_apply_config || true
                 ;;
-            6)
-                knxd_install_package || true
+            7)
+                knxd_show_status
                 ;;
             0)
                 return 0
