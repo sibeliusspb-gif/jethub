@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 
+GPIO_PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 GPIO_SERVICE="jethub-gpio-mqtt.service"
-GPIO_SCRIPT="/root/projects/jethub-setup/services/gpio_mqtt.py"
-GPIO_UNIT_SOURCE="/root/projects/jethub-setup/systemd/jethub-gpio-mqtt.service"
+GPIO_SCRIPT="$GPIO_PROJECT_DIR/services/gpio_mqtt.py"
+GPIO_UNIT_SOURCE="$GPIO_PROJECT_DIR/systemd/jethub-gpio-mqtt.service"
 GPIO_UNIT_TARGET="/etc/systemd/system/jethub-gpio-mqtt.service"
 
 gpio_check_config() {
@@ -103,7 +104,7 @@ gpio_status() {
 
     echo
     echo "===== PYTHON MQTT ====="
-    python3 -c 'import paho.mqtt; print("paho-mqtt:", paho.mqtt.__version__)' 2>&1 || true
+    python3 -c 'import importlib.metadata; print("paho-mqtt:", importlib.metadata.version("paho-mqtt"))' 2>&1 || true
 
     echo
     echo "===== RECENT LOG ====="
@@ -111,6 +112,23 @@ gpio_status() {
 }
 
 gpio_install() {
+    if ! dpkg-query -W -f='${Status}' python3-paho-mqtt 2>/dev/null |
+         grep -q '^install ok installed$'; then
+        info "Установка зависимости Python paho-mqtt..."
+
+        if ! apt-get update; then
+            error "Не удалось обновить список пакетов."
+            return 1
+        fi
+
+        if ! apt-get install -y python3-paho-mqtt; then
+            error "Не удалось установить python3-paho-mqtt."
+            return 1
+        fi
+    else
+        info "Python paho-mqtt уже установлен."
+    fi
+
     if ! gpio_check_config; then
         error "Установка отменена: сначала исправь ошибки проверки."
         return 0
@@ -128,9 +146,35 @@ gpio_install() {
             return 0
         fi
 
-        install -o root -g root -m 644 \
-            "$GPIO_UNIT_SOURCE" "$GPIO_UNIT_TARGET"
+        local unit_tmp
+        unit_tmp="$(mktemp)" || return 1
 
+        if ! python3 -c '
+from pathlib import Path
+import sys
+
+source, target, project_dir = sys.argv[1:]
+content = Path(source).read_text()
+content = content.replace("@GPIO_PROJECT_DIR@", project_dir)
+
+if "@GPIO_PROJECT_DIR@" in content:
+    raise SystemExit("Не удалось подставить путь проекта")
+
+Path(target).write_text(content)
+' "$GPIO_UNIT_SOURCE" "$unit_tmp" "$GPIO_PROJECT_DIR"; then
+            rm -f "$unit_tmp"
+            error "Не удалось подготовить systemd unit."
+            return 1
+        fi
+
+        if ! install -o root -g root -m 644 \
+            "$unit_tmp" "$GPIO_UNIT_TARGET"; then
+            rm -f "$unit_tmp"
+            error "Не удалось установить systemd unit."
+            return 1
+        fi
+
+        rm -f "$unit_tmp"
         systemctl daemon-reload
         info "Systemd unit установлен."
     fi
