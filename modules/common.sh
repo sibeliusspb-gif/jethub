@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 PROJECT_NAME="jethub-setup"
-PROJECT_VERSION="0.1.0"
+PROJECT_VERSION="0.2.0"
 LOG_FILE="/var/log/jethub-setup.log"
 
 log() {
