@@ -9,8 +9,8 @@ Requires=mosquitto.service
 Type=simple
 User=root
 Group=root
-WorkingDirectory=/root/projects/jethub-setup
-ExecStart=/usr/bin/python3 /root/projects/jethub-setup/services/onewire_mqtt.py
+WorkingDirectory=@ONEWIRE_PROJECT_DIR@
+ExecStart=/usr/bin/python3 @ONEWIRE_PROJECT_DIR@/services/onewire_mqtt.py
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
