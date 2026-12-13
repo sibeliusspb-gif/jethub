@@ -194,6 +194,11 @@ NODE_RED_CREDENTIAL_SECRET={secret}
       TZ: ${TZ:-Europe/Moscow}
       PORT: ${NODE_RED_PORT:-1880}
       NODE_RED_CREDENTIAL_SECRET: ${NODE_RED_CREDENTIAL_SECRET:?Credential secret is required}
+    group_add:
+      - "20"
+    devices:
+      - /dev/serial/rs485/ttyRS485-00:/dev/ttyRS485-00
+      - /dev/serial/rs485/ttyRS485-01:/dev/ttyRS485-01
     volumes:
       - /docker/node-red/data:/data
 """,
